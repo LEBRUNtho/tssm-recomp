@@ -25,6 +25,8 @@
 #   SIGN_PROFILE=/path/to/profile.mobileprovision   BUNDLE_PREFIX=com.example
 set -e
 [ -f "$HOME/.config/tssm-ios/signature.sh" ] && source "$HOME/.config/tssm-ios/signature.sh"
+# NOSIGN=1: do not sign with the certificate (an IPA for a sideloading tool to sign).
+[ -n "$NOSIGN" ] && SIGN_IDENTITY=
 BUNDLE_PREFIX=${BUNDLE_PREFIX:-com.example}
 ROOT=${0:A:h:h}
 SOURCE=${1:?disc image (.iso, .gcm) or extracted disc folder}
@@ -69,7 +71,17 @@ fi
 if [[ $MODE = sim* ]]; then TARGET=aarch64-apple-ios-sim; else TARGET=aarch64-apple-ios; fi
 echo "== Building ($TARGET)"
 rustup target list --installed | grep -qx $TARGET || rustup target add $TARGET
-IPHONEOS_DEPLOYMENT_TARGET=$MIN_IOS cargo build -p tssm --release --target $TARGET
+# iPhone Duo: two Objective-C files linked into the program.
+#   DuoScenes.m: a scene life cycle for winit, which still starts the app the way iOS did before scenes;
+#   DuoPliure.m: the "unfold your iPhone to play" screen shown while the Duo is folded.
+if [[ $MODE = sim* ]]; then DUO_SDK=iphonesimulator DUO_TRIPLE=arm64-apple-ios$MIN_IOS-simulator; else DUO_SDK=iphoneos DUO_TRIPLE=arm64-apple-ios$MIN_IOS; fi
+DUO_OBJ=${CARGO_TARGET_DIR:-$ROOT/target}/$TARGET/duo
+mkdir -p "$DUO_OBJ"
+for f in DuoScenes DuoPliure; do
+  xcrun --sdk $DUO_SDK clang -c -fobjc-arc -O2 -target $DUO_TRIPLE tools/ios/$f.m -o "$DUO_OBJ/$f.o"
+done
+IPHONEOS_DEPLOYMENT_TARGET=$MIN_IOS cargo rustc -p tssm --release --target $TARGET --bin tssm -- \
+  -C link-arg="$DUO_OBJ/DuoScenes.o" -C link-arg="$DUO_OBJ/DuoPliure.o" -C link-arg=-framework -C link-arg=UIKit
 BIN=${CARGO_TARGET_DIR:-$ROOT/target}/$TARGET/release/tssm
 
 NAME=SpongeBobMovie
@@ -83,7 +95,9 @@ xcrun strip -x "$APP/tssm"
 # refuses from a program built with its own SDK. Marked as built with the SDK before it, the
 # app is started as older apps are.
 if [[ $MODE = sim* ]]; then PLATFORM=iossim; else PLATFORM=ios; fi
-xcrun vtool -set-build-version $PLATFORM $MIN_IOS $LEGACY_SDK -replace -output "$APP/tssm" "$APP/tssm" 2>/dev/null
+# tools/ios/DuoScenes.m now gives winit its scenes, so the app keeps its real SDK: marked as built
+# with the SDK before it, it runs scaled (compatibility mode) on the iPhone Duo. LEGACY=1 marks it again.
+[ -n "$LEGACY" ] && xcrun vtool -set-build-version $PLATFORM $MIN_IOS $LEGACY_SDK -replace -output "$APP/tssm" "$APP/tssm" 2>/dev/null
 sed -e "s/@BUNDLE_ID@/$BUNDLE_ID/" -e "s/@MIN_IOS@/$MIN_IOS/" tools/ios/Info.plist > "$APP/Info.plist"
 # The name under the icon, unless given. iOS shows about a dozen characters whole.
 [ -n "$APP_NAME" ] && plutil -replace CFBundleDisplayName -string "$APP_NAME" "$APP/Info.plist"
@@ -96,6 +110,7 @@ if [ -f "$OUT/icon-$VERSION.png" ]; then
 else
   echo "   (no icon)"
 fi
+[ -f "$OUT/icon-$VERSION.png" ] && sips -z 384 384 "$OUT/icon-$VERSION.png" --out "$APP/DuoLogo.png" >/dev/null
 plutil -convert binary1 "$APP/Info.plist"
 # The game's files, without the copy of its code that only the build reads.
 rsync -a --delete --exclude '/files/sb04gc_nm.elf' "$DISC/" "$APP/disc/"
