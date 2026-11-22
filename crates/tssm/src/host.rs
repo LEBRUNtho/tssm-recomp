@@ -592,7 +592,30 @@ pub fn pump(c: &mut Ctx) {
 /// Interrupt delivery in the middle of recompiled code (the `Ctx` poll hook). Unlike `pump`,
 /// this can land anywhere, so the whole register file is saved and restored around it, as
 /// an interrupt's context save would.
+/// iPhone Duo: while the phone is folded (tools/ios/DuoPliure.m shows its "unfold" screen), the
+/// game is held here and its clock stops. Never on the main thread, which has to stay free to
+/// hear that the phone was unfolded.
+#[cfg(target_os = "ios")]
+fn hold_while_folded() {
+    extern "C" {
+        fn DuoPliureEstPlie() -> i32;
+        fn pthread_main_np() -> i32;
+    }
+    if unsafe { DuoPliureEstPlie() } == 0 || unsafe { pthread_main_np() } != 0 {
+        return;
+    }
+    let started = std::time::Instant::now();
+    while unsafe { DuoPliureEstPlie() } != 0 {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let held = started.elapsed().as_nanos() as u64;
+    runtime::PAUSED_NANOS.fetch_add(held, std::sync::atomic::Ordering::Relaxed);
+    eprintln!("[duo] folded for {:.1}s, the game was held", held as f64 / 1e9);
+}
+
 pub fn poll(c: &mut Ctx) {
+    #[cfg(target_os = "ios")]
+    hold_while_folded();
     let saved = (c.r, c.f, c.ps1, c.cr, c.lr, c.ctr, c.ca, c.xer_rest, c.fpscr);
     pump(c);
     (c.r, c.f, c.ps1, c.cr, c.lr, c.ctr, c.ca, c.xer_rest, c.fpscr) = saved;

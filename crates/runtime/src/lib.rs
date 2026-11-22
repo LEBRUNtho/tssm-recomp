@@ -55,6 +55,10 @@ pub struct Ctx {
     start: std::time::Instant,
 }
 
+/// Nanoseconds the host has held the game still so far (the iPhone Duo while folded): taken
+/// out of the game's clock, so that it resumes where it stopped instead of catching up.
+pub static PAUSED_NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 impl Ctx {
     pub fn new(
         funcs: &'static [(u32, GuestFn, &'static str)],
@@ -457,7 +461,9 @@ impl Ctx {
 
     /// Time base: ticks at 1/4 of the 162 MHz bus clock.
     pub fn timebase(&self) -> u64 {
-        (self.start.elapsed().as_nanos() * 40_500_000 / 1_000_000_000) as u64
+        // Time the host held the game still (PAUSED_NANOS) never happened for the game.
+        let paused = PAUSED_NANOS.load(std::sync::atomic::Ordering::Relaxed) as u128;
+        (self.start.elapsed().as_nanos().saturating_sub(paused) * 40_500_000 / 1_000_000_000) as u64
     }
 
     // ---- control flow ------------------------------------------------------------------
