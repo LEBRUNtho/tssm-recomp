@@ -306,6 +306,46 @@ impl App {
     }
 }
 
+#[cfg(target_os = "ios")]
+impl App {
+    /// iPhone Duo: folding moves the window to the outer display and unfolding brings it back,
+    /// and the surface made for the first display can stay dead afterwards (a still picture
+    /// while the game runs on). The window gets a new one half a second after the phone is
+    /// unfolded, and whenever the surface has refused pictures for a while.
+    fn renew_surface(&self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        use std::sync::Mutex;
+        use std::time::{Duration, Instant};
+        extern "C" {
+            fn DuoPliureEstPlie() -> i32;
+        }
+        static FOLDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        static UNFOLDED_AT: Mutex<Option<Instant>> = Mutex::new(None);
+        let folded = unsafe { DuoPliureEstPlie() } != 0;
+        let mut unfolded_at = UNFOLDED_AT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if FOLDED.swap(folded, Relaxed) != folded {
+            *unfolded_at = (!folded).then(Instant::now);
+            eprintln!("[duo] the phone was {}", if folded { "folded" } else { "unfolded" });
+        }
+        let settled = unfolded_at.is_some_and(|at| at.elapsed() >= Duration::from_millis(500));
+        let refused = render::SURFACE_REFUSALS.load(Relaxed);
+        if folded || !(settled || refused > 60) {
+            return;
+        }
+        *unfolded_at = None;
+        render::SURFACE_REFUSALS.store(0, Relaxed);
+        let (Some(window), Some(instance)) = (&self.window, &self.instance) else { return };
+        render::surface_lost();
+        match instance.create_surface(window.clone()) {
+            Ok(surface) => {
+                render::surface_replaced(surface);
+                eprintln!("[duo] new surface for the window ({refused} pictures refused before)");
+            }
+            Err(e) => eprintln!("[duo] cannot renew the surface: {e}"),
+        }
+    }
+}
+
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if let (Some(window), Some(instance)) = (&self.window, &self.instance) {
@@ -428,6 +468,8 @@ impl ApplicationHandler for App {
     /// pause screens and movies leave it free.
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         event_loop.set_control_flow(ControlFlow::wait_duration(std::time::Duration::from_millis(50)));
+        #[cfg(target_os = "ios")]
+        self.renew_surface();
         // A phone has no cursor to take, and asking would fail every time.
         if MOBILE {
             return;

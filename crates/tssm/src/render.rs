@@ -291,6 +291,10 @@ pub fn surface_replaced(surface: wgpu::Surface<'static>) {
     HANDOVER_CHANGED.notify_all();
 }
 
+/// Pictures in a row the window's surface would not take. When it lasts, the window thread
+/// makes the window a new surface (see `App::about_to_wait`).
+pub static SURFACE_REFUSALS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// Set while the window thread waits to take the surface away.
 static SURFACE_WANTED: AtomicBool = AtomicBool::new(false);
 /// Set from `surface_lost` until the presenter has the window's new surface.
@@ -1658,12 +1662,20 @@ impl Renderer {
                 surface.configure(&self.device, &target.config);
             }
             match surface.get_current_texture() {
-                wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => Some(t),
-                wgpu::CurrentSurfaceTexture::Outdated => {
+                wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
+                    SURFACE_REFUSALS.store(0, Ordering::Relaxed);
+                    Some(t)
+                }
+                wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                    // The window moved to another display (an iPhone Duo folded or unfolded).
+                    SURFACE_REFUSALS.fetch_add(1, Ordering::Relaxed);
                     surface.configure(&self.device, &target.config);
                     None
                 }
-                _ => None,
+                _ => {
+                    SURFACE_REFUSALS.fetch_add(1, Ordering::Relaxed);
+                    None
+                }
             }
         });
         if let (Some(texture), Some(target)) = (&surface_texture, &self.target) {

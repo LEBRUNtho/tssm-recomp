@@ -115,17 +115,39 @@ const BUTTONS: [Button; 8] = [
     },
 ];
 
+/// The tallest screen the controls grow with, in pixels: a large phone on its side (440 points
+/// at three pixels each). On a taller screen (a tablet, an unfolded iPhone Duo) they keep the
+/// size they have there and stay in the corners, where the thumbs are.
+const TALLEST: f32 = 1320.0;
+
+/// The length the controls are measured in on a screen this high: its height, up to `TALLEST`.
+fn unit(height: f32) -> f32 {
+    height.min(TALLEST)
+}
+
+/// Where a control drawn at the fraction `y` of the height goes: measured from the top in the
+/// upper part of the screen, from the bottom in the lower part.
+fn down(y: f32, height: f32) -> f32 {
+    let unit = unit(height);
+    if y < 0.42 {
+        y * unit
+    } else {
+        height - (1.0 - y) * unit
+    }
+}
+
 impl Button {
     /// Centre and radius in pixels on a screen of this size.
     fn place(&self, (width, height): (f32, f32)) -> ((f32, f32), f32) {
+        let unit = unit(height);
         let x = if self.x.is_nan() {
             width / 2.0
         } else if self.from_right {
-            width - self.x * height
+            width - self.x * unit
         } else {
-            self.x * height
+            self.x * unit
         };
-        ((x, self.y * height), self.radius * height)
+        ((x, down(self.y, height)), self.radius * unit)
     }
 }
 
@@ -140,7 +162,8 @@ enum Finger {
 
 /// Centre and radius of the eye button in pixels.
 fn eye((width, height): (f32, f32)) -> ((f32, f32), f32) {
-    ((width / 2.0 + EYE.0 * height, EYE.1 * height), EYE.2 * height)
+    let unit = unit(height);
+    ((width / 2.0 + EYE.0 * unit, EYE.1 * unit), EYE.2 * unit)
 }
 
 struct Touch {
@@ -179,7 +202,7 @@ pub fn release_all() {
 /// The stick's deflection, -1 to 1 each way with up positive, for a thumb at `at` that
 /// landed at `origin`.
 fn deflection(origin: (f32, f32), at: (f32, f32), height: f32) -> [f32; 2] {
-    let travel = STICK_TRAVEL * height;
+    let travel = STICK_TRAVEL * unit(height);
     let (x, y) = ((at.0 - origin.0) / travel, (origin.1 - at.1) / travel);
     let length = x.hypot(y).max(1.0);
     [x / length, y / length]
@@ -350,7 +373,7 @@ pub fn overlay(size: (f32, f32), out: &mut Vec<OverlayVertex>) {
         return;
     }
     let height = size.1;
-    let width = (height * 0.007).max(2.0);
+    let width = (unit(height) * 0.007).max(2.0);
     let mut pen = Pen { out, size, opacity: if touch.outlines_hidden { FAINT } else { 1.0 } };
     let fingers = touch.fingers.as_ref();
 
@@ -385,9 +408,9 @@ pub fn overlay(size: (f32, f32), out: &mut Vec<OverlayVertex>) {
             _ => None,
         })
     });
-    let rest = (STICK_REST.0 * height, STICK_REST.1 * height);
+    let rest = (STICK_REST.0 * unit(height), down(STICK_REST.1, height));
     let (origin, push) = stick.map_or((rest, [0.0; 2]), |(origin, at)| (origin, deflection(origin, at, height)));
-    let travel = STICK_TRAVEL * height;
+    let travel = STICK_TRAVEL * unit(height);
     pen.circle(origin, travel, width, false);
     pen.circle((origin.0 + push[0] * travel, origin.1 - push[1] * travel), travel * 0.45, width, true);
 }
